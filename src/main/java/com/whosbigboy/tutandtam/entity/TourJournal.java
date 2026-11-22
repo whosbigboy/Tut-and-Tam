@@ -29,6 +29,17 @@ public class TourJournal {
     @Column(name = "finish_date")
     private Instant finishDate;
 
+    @Column(name = "reminder_sent")
+    private Boolean reminderSent;
+
+    public Boolean getReminderSent() {
+        return reminderSent;
+    }
+
+    public void setReminderSent(Boolean reminderSent) {
+        this.reminderSent = reminderSent;
+    }
+
     public String getId() {
         return id;
     }

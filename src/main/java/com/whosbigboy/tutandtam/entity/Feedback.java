@@ -4,6 +4,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.time.Instant;
 
 @Entity
 @Table(name = "feedback")
@@ -24,6 +25,9 @@ public class Feedback {
 
     @Column(name = "tours_uuid", nullable = false, length = 36)
     private String tourId;
+
+    @Column(name = "submitted_at")
+    private Instant submittedAt;
 
     public String getId() {
         return id;
@@ -63,5 +67,13 @@ public class Feedback {
 
     public void setTourId(String tourId) {
         this.tourId = tourId;
+    }
+
+    public Instant getSubmittedAt() {
+        return submittedAt;
+    }
+
+    public void setSubmittedAt(Instant submittedAt) {
+        this.submittedAt = submittedAt;
     }
 }

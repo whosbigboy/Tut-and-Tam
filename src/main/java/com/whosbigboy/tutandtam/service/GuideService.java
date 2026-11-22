@@ -1,70 +1,78 @@
 package com.whosbigboy.tutandtam.service;
 
-import com.whosbigboy.tutandtam.dto.AuthDtos;
 import com.whosbigboy.tutandtam.dto.TouristDtos;
 import com.whosbigboy.tutandtam.entity.GroupEntity;
 import com.whosbigboy.tutandtam.entity.Guide;
-import com.whosbigboy.tutandtam.entity.TouristsGroup;
+import com.whosbigboy.tutandtam.exception.ConflictException;
 import com.whosbigboy.tutandtam.exception.NotFoundException;
-import com.whosbigboy.tutandtam.repository.GroupRepository;
 import com.whosbigboy.tutandtam.repository.GuideRepository;
-import com.whosbigboy.tutandtam.repository.TouristRepository;
-import com.whosbigboy.tutandtam.repository.TouristsGroupRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Service
+@Transactional
 public class GuideService {
 
     private static final Logger log = LoggerFactory.getLogger(GuideService.class);
 
     private final GuideRepository guideRepository;
-    private final GroupRepository groupRepository;
-    private final TouristsGroupRepository touristsGroupRepository;
-    private final TouristRepository touristRepository;
+    private final GroupSupport groupSupport;
+    private final NotificationGateway gateway;
 
-    public GuideService(GuideRepository guideRepository,
-                        GroupRepository groupRepository,
-                        TouristsGroupRepository touristsGroupRepository,
-                        TouristRepository touristRepository) {
+    public GuideService(GuideRepository guideRepository, GroupSupport groupSupport, NotificationGateway gateway) {
         this.guideRepository = guideRepository;
-        this.groupRepository = groupRepository;
-        this.touristsGroupRepository = touristsGroupRepository;
-        this.touristRepository = touristRepository;
+        this.groupSupport = groupSupport;
+        this.gateway = gateway;
     }
 
-    public TouristDtos.GroupInfoResponse getOwnGroup(String guideSocialId) {
-        Guide guide = guideRepository.findBySocialId(guideSocialId)
-                .orElseThrow(() -> new NotFoundException("Гид не найден"));
-        GroupEntity group = groupRepository.findByGuideId(guide.getId())
-                .orElseThrow(() -> new NotFoundException("Группа гида не найдена"));
-
-        List<AuthDtos.TouristIdentity> members = touristsGroupRepository.findByGroupId(group.getId()).stream()
-                .map(TouristsGroup::getTouristId)
-                .map(id -> touristRepository.findById(id).orElse(null))
-                .filter(t -> t != null)
-                .map(t -> new AuthDtos.TouristIdentity(t.getId(), t.getFio()))
-                .collect(Collectors.toList());
-
-        Integer participants = touristsGroupRepository.findByGroupId(group.getId()).stream()
-                .findFirst()
-                .map(TouristsGroup::getNumberOfParticipants)
-                .orElse(members.size());
-
-        return new TouristDtos.GroupInfoResponse(group.getId(), group.getName(), participants, members);
+    @Transactional(readOnly = true)
+    public Guide requireGuide(String guideId) {
+        return guideRepository.findById(guideId).orElseThrow(() -> new NotFoundException("Гид не найден"));
     }
 
-    public int broadcastMessage(String guideSocialId, String message) {
-        Guide guide = guideRepository.findBySocialId(guideSocialId)
-                .orElseThrow(() -> new NotFoundException("Гид не найден"));
-        GroupEntity group = groupRepository.findByGuideId(guide.getId())
-                .orElseThrow(() -> new NotFoundException("Группа гида не найдена"));
-        List<TouristsGroup> recipients = touristsGroupRepository.findByGroupId(group.getId());
-        recipients.forEach(recipient -> log.info("Guide broadcast from {} to tourist {}: {}", guide.getId(), recipient.getTouristId(), message));
-        return recipients.size();
+    @Transactional(readOnly = true)
+    public TouristDtos.GroupInfoResponse getOwnGroup(String guideId) {
+        return groupSupport.groupInfo(groupSupport.activeGroupForGuide(requireGuide(guideId).getId()));
+    }
+
+    @Transactional(readOnly = true)
+    public TouristDtos.TourInfoResponse getOwnTour(String guideId) {
+        return groupSupport.tourInfo(groupSupport.activeGroupForGuide(requireGuide(guideId).getId()));
+    }
+
+    /**
+     * Массовая рассылка по группе. Сообщение уходит через бота всем привязанным чатам,
+     * а список получателей возвращается в ответе, чтобы гид видел охват.
+     */
+    public TouristDtos.BroadcastResponse broadcast(String guideId, String message) {
+        Guide guide = requireGuide(guideId);
+        GroupEntity group = groupSupport.activeGroupForGuide(guide.getId());
+        List<String> chatIds = groupSupport.chatIdsOf(group);
+        int count = groupSupport.memberships(group).size();
+
+        List<TouristDtos.BroadcastRecipient> recipients = groupSupport.touristsOf(group).stream()
+                .map(tourist -> new TouristDtos.BroadcastRecipient(tourist.getSocialId(), tourist.getFio()))
+                .toList();
+
+        String text = "Сообщение от гида " + guide.getFio() + ":\n" + message;
+        boolean delivered = gateway.send(new NotificationGateway.Notification("BROADCAST", text, chatIds,
+                List.of(), null));
+        log.info("Guide {} broadcast to {} chats ({} members)", guide.getId(), chatIds.size(), count);
+        return new TouristDtos.BroadcastResponse(count, recipients, delivered ? "sent" : "queued");
+    }
+
+    public void linkSocialId(String guideId, String socialId) {
+        Guide guide = requireGuide(guideId);
+        guideRepository.findBySocialId(socialId)
+                .filter(other -> !other.getId().equals(guideId))
+                .ifPresent(other -> {
+                    throw new ConflictException("Этот аккаунт соцсети уже привязан к другому гиду");
+                });
+        guide.setSocialId(socialId);
+        guideRepository.save(guide);
     }
 }
